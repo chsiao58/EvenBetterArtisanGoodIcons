@@ -1,29 +1,85 @@
-﻿using Microsoft.Xna.Framework;
+﻿using System.Collections.Generic;
+using System.Reflection;
+using System.Reflection.Emit;
+using HarmonyLib;
+using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
-using StardewValley;
+using StardewValley.ItemTypeDefinitions;
 using StardewValley.Objects;
+using SObject = StardewValley.Object;
 
 namespace BetterArtisanGoodIcons.Patches.FurniturePatches
 {
     /// <summary>Draw the right texture for the object placed on furniture.</summary>
+    /// <remarks>
+    /// The game draws the furniture itself, so custom furniture textures, seat layers, lamps, etc. keep working.
+    /// In <see cref="Furniture.draw"/>, a held <see cref="ColoredObject"/> is drawn via <see cref="SObject.drawInMenu"/>,
+    /// which is already patched by <see cref="SObjectPatches.DrawInMenuPatch"/>. Any other held object (e.g. honey) is drawn
+    /// directly with its <see cref="ParsedItemData"/> texture and source rect, so this transpiler swaps those two calls.
+    /// </remarks>
     internal class DrawPatch
     {
-        public static bool Prefix(Furniture __instance, SpriteBatch spriteBatch, int x, int y, float alpha = 1f)
-        {
-            if (__instance.heldObject.Value == null || __instance.heldObject.Value is Furniture ||
-                !ArtisanGoodsManager.GetDrawInfo(__instance.heldObject.Value, out Texture2D spriteSheet, out Rectangle position, out Rectangle iconPosition))
-                return true;
-            if (x == -1)
-            {
-                Vector2 drawPos = new Vector2(__instance.boundingBox.X, __instance.boundingBox.Y - (__instance.sourceRect.Height * Game1.pixelZoom - __instance.boundingBox.Value.Height));
-                spriteBatch.Draw(Game1.content.Load<Texture2D>(Furniture.furnitureTextureName), Game1.GlobalToLocal(Game1.viewport, drawPos), new Rectangle?(__instance.sourceRect.Value), Color.White * alpha, 0.0f, Vector2.Zero, Game1.pixelZoom, __instance.Flipped ? SpriteEffects.FlipHorizontally : SpriteEffects.None, __instance.furniture_type.Value == 12 ? 0.0f : (__instance.boundingBox.Value.Bottom - 8) / 10000f);
-            }
-            else
-                spriteBatch.Draw(Game1.content.Load<Texture2D>(Furniture.furnitureTextureName), Game1.GlobalToLocal(Game1.viewport, new Vector2(x * Game1.tileSize, y * Game1.tileSize - (__instance.sourceRect.Value.Height * Game1.pixelZoom - __instance.boundingBox.Value.Height))), new Rectangle?(__instance.sourceRect.Value), Color.White * alpha, 0.0f, Vector2.Zero, Game1.pixelZoom, __instance.Flipped ? SpriteEffects.FlipHorizontally : SpriteEffects.None, __instance.furniture_type.Value == 12 ? 0.0f : (__instance.boundingBox.Value.Bottom - 8) / 10000f);
+        private static readonly MethodInfo GetTextureMethod = AccessTools.Method(typeof(ParsedItemData), nameof(ParsedItemData.GetTexture));
+        private static readonly MethodInfo GetSourceRectMethod = AccessTools.Method(typeof(ParsedItemData), nameof(ParsedItemData.GetSourceRect));
 
-            spriteBatch.Draw(Game1.shadowTexture, Game1.GlobalToLocal(Game1.viewport, new Vector2(__instance.boundingBox.Value.Center.X - Game1.tileSize / 2, __instance.boundingBox.Value.Center.Y - (__instance.drawHeldObjectLow.Value ? Game1.tileSize / 2 : Game1.tileSize * 4 / 3))) + new Vector2(Game1.tileSize / 2f, Game1.tileSize * 5f / 6), new Rectangle?(Game1.shadowTexture.Bounds), Color.White * alpha, 0.0f, new Vector2(Game1.shadowTexture.Bounds.Center.X, Game1.shadowTexture.Bounds.Center.Y), 4f, SpriteEffects.None, __instance.boundingBox.Value.Bottom / 10000f);
-            spriteBatch.Draw(spriteSheet, Game1.GlobalToLocal(Game1.viewport, new Vector2(__instance.boundingBox.Value.Center.X - Game1.tileSize / 2, __instance.boundingBox.Value.Center.Y - (__instance.drawHeldObjectLow.Value ? Game1.tileSize / 2 : Game1.tileSize * 4 / 3))), new Rectangle?(position), Color.White * alpha, 0.0f, Vector2.Zero, Game1.pixelZoom, SpriteEffects.None, (__instance.boundingBox.Value.Bottom + 1) / 10000f);
-            return false;
+        /// <summary>Whether <see cref="Furniture.draw"/> is running, so objects drawn on furniture can skip the small source icon.</summary>
+        internal static bool IsDrawingFurniture { get; private set; }
+
+        public static void Prefix()
+        {
+            IsDrawingFurniture = true;
+        }
+
+        public static void Finalizer()
+        {
+            IsDrawingFurniture = false;
+        }
+
+        public static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+        {
+            bool inHeldObjectSection = false;
+
+            foreach (CodeInstruction instruction in instructions)
+            {
+                // everything before the ColoredObject check draws the furniture itself, so leave it alone
+                if (!inHeldObjectSection && instruction.opcode == OpCodes.Isinst && (instruction.operand as System.Type) == typeof(ColoredObject))
+                    inHeldObjectSection = true;
+
+                if (inHeldObjectSection && instruction.Calls(GetTextureMethod))
+                {
+                    yield return new CodeInstruction(OpCodes.Ldarg_0).MoveLabelsFrom(instruction);
+                    yield return new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(DrawPatch), nameof(GetHeldObjectTexture)));
+                }
+                else if (inHeldObjectSection && instruction.Calls(GetSourceRectMethod))
+                {
+                    yield return new CodeInstruction(OpCodes.Ldarg_0).MoveLabelsFrom(instruction);
+                    yield return new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(DrawPatch), nameof(GetHeldObjectSourceRect)));
+                }
+                else
+                    yield return instruction;
+            }
+        }
+
+        private static Texture2D GetHeldObjectTexture(ParsedItemData data, Furniture furniture)
+        {
+            return TryGetDrawInfo(furniture, out Texture2D spriteSheet, out _)
+                ? spriteSheet
+                : data.GetTexture();
+        }
+
+        private static Rectangle GetHeldObjectSourceRect(ParsedItemData data, int offset, int? spriteIndex, Furniture furniture)
+        {
+            return TryGetDrawInfo(furniture, out _, out Rectangle position)
+                ? position
+                : data.GetSourceRect(offset, spriteIndex);
+        }
+
+        private static bool TryGetDrawInfo(Furniture furniture, out Texture2D spriteSheet, out Rectangle position)
+        {
+            spriteSheet = null;
+            position = Rectangle.Empty;
+            return furniture.heldObject.Value is SObject heldObject and not Furniture
+                && ArtisanGoodsManager.GetDrawInfo(heldObject, out spriteSheet, out position, out _);
         }
     }
 }

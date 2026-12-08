@@ -30,7 +30,8 @@ namespace BetterArtisanGoodIcons
                 {"drawWhenHeld", typeof(StardewValley.Object), typeof(Patches.SObjectPatches.DrawWhenHeldPatch)},   // 
                 {"drawInMenu", typeof(StardewValley.Object), typeof(Patches.SObjectPatches.DrawInMenuPatch)},       // for honey, since honey is not a ColoredObject
                 {"draw", typeof(StardewValley.Object), typeof(Patches.SObjectPatches.DrawPatch)},                   // 
-                {"draw", typeof(Furniture), typeof(Patches.FurniturePatches.DrawPatch)}
+                {"draw", typeof(Furniture), typeof(Patches.FurniturePatches.DrawPatch)},
+                {"draw", typeof(StardewValley.HUDMessage), typeof(Patches.HUDMessagePatches.DrawPatch)}
             };
 
             foreach (Tuple<string, Type, Type> replacement in replacements)
@@ -39,8 +40,16 @@ namespace BetterArtisanGoodIcons
 
                 MethodInfo prefix = replacement.Item3.GetMethods(BindingFlags.Static | BindingFlags.Public).FirstOrDefault(item => item.Name == "Prefix");
                 MethodInfo postfix = replacement.Item3.GetMethods(BindingFlags.Static | BindingFlags.Public).FirstOrDefault(item => item.Name == "Postfix");
+                MethodInfo transpiler = replacement.Item3.GetMethods(BindingFlags.Static | BindingFlags.Public).FirstOrDefault(item => item.Name == "Transpiler");
+                MethodInfo finalizer = replacement.Item3.GetMethods(BindingFlags.Static | BindingFlags.Public).FirstOrDefault(item => item.Name == "Finalizer");
 
-                harmony.Patch(original, prefix == null ? null : new HarmonyMethod(prefix), postfix == null ? null : new HarmonyMethod(postfix));
+                harmony.Patch(
+                    original,
+                    prefix: prefix == null ? null : new HarmonyMethod(prefix),
+                    postfix: postfix == null ? null : new HarmonyMethod(postfix),
+                    transpiler: transpiler == null ? null : new HarmonyMethod(transpiler),
+                    finalizer: finalizer == null ? null : new HarmonyMethod(finalizer)
+                );
             }
         }
     }
